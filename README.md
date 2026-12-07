@@ -149,7 +149,7 @@ analogue, class, or chromophore support.
 
 | Order | Output | Use |
 |---:|---|---|
-| 1 | `03_Final_Results/00_READ_FIRST/READ_FIRST_output_order.csv` | File-by-file interpretation guide. |
+| 1 | `03_Final_Results/00_READ_FIRST/` | File-by-file interpretation guide. New runs also include `annotation_support_summary.csv`, which counts analogue-support tiers and named hybrid labels for the complete and strict feature sets. |
 | 2 | `03_Final_Results/01_Primary_Tables/` | NA-free strict confident-abundance matrix, matching uncertainty flags, and annotated feature table. |
 | 3 | `03_Final_Results/02_Primary_Figures/` | Sample-by-peak map and genus class, chromophore, and hybrid pseudochromatograms. |
 | 4 | `03_Final_Results/03_Sensitivity_and_Review/` | Feature-wise abundance upper bounds, complete matrices, and family-summed sensitivity tables. |
@@ -173,6 +173,24 @@ columns must never be summed because the same unresolved peak can appear as a
 possible contribution to more than one feature. The complete matrix retains all
 discovery features, while the strict matrix excludes features whose alignment
 evidence is inadequate for a primary model.
+
+### Small datasets and runs with few library labels
+
+- Start with `sample_peak_detection_summary.csv` in peak-picking QC. Compare
+  permissive peak detections, high-quality core detections, and assigned peaks.
+  Detected peaks with insufficient spectral evidence to seed or join a feature
+  do not reach library annotation. One high-quality sample detection can still
+  form an aligned feature; recurrence is not required for library matching.
+- Compare analogue-support tiers with named hybrid labels in
+  `annotation_support_summary.csv`. An ambiguous compound match can still
+  support a class or chromophore tendency. Outside library coverage means no
+  structural label was assigned, even though a nearest standard is listed.
+  These thresholds are calibrated from standards; adding samples does not
+  directly change them. A stable nearest analogue is not evidence of coverage.
+- If no eligible rare-feature comparisons exist or one detection matrix has
+  zero features, its required PDF contains an explanatory page. This is a
+  valid result. A genuinely missing or undersized required PDF is still an
+  error, and validation lists its path.
 
 ## Practical naming rules
 
@@ -222,20 +240,29 @@ after organizing it. Every annotation folder stores the active library's
 MD5 fingerprint so outputs cannot silently be interpreted with another library
 version.
 
-## If final organization fails
+## Finishing a run that stopped during validation or organization
 
-On Windows or inside OneDrive, an open CSV/PDF can prevent replacement during
-the final organization step. The runner now checks existing organized folders
-before sample processing and reports the exact locked path. Close Excel, PDF
-and RStudio viewers (and pause cloud sync if necessary), then resume without
-reprocessing samples:
+If the run stopped during **final validation** because an empty diagnostic
+figure was missing, or during **output organization** because a file was locked,
+the peak detection, alignment, and library annotation stages had already run.
+If a run completed and has `00_START_HERE.csv` and a successful final
+validation, there is no need to run it again for this fix.
+
+Get the updated scripts, keep the original raw input and policy-specific output
+folders together under the same project, and close any open result files. Then
+resume using the same dataset name, alignment policy, and library as before:
 
 ```bash
-Rscript 09_organize_raw_dad_outputs.R Genus_RawDAD_RetainedUniqueness
-Rscript VALIDATE_OUTPUTS.R Genus_RawDAD_RetainedUniqueness
+Rscript RUN_AGILENT_DAD.R Genus --alignment-policy=retained_uniqueness --finalize-only
 ```
 
-The run is complete only when validation passes and `00_START_HERE.csv` exists.
+This mode checks the saved outputs, creates explanatory pages only for missing
+diagnostics whose inputs were empty, and organizes and revalidates the handoff.
+It does not decode raw acquisitions, recompute abundances or labels, or replace
+the saved library snapshot. It does not repair failures in peak picking,
+alignment, or annotation; those require resolving the reported problem before
+rerunning. If the only warnings were em-dash substitutions in PDF labels, they
+affected figure text only and did not require recovery.
 
 ## Repository contents and data policy
 

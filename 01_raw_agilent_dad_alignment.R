@@ -47,6 +47,7 @@ if (!requireNamespace("ggplot2", quietly = TRUE)) {
 
 library(ggplot2)
 source("00_library_inputs.R")
+source("00_diagnostic_figures.R")
 
 # ------------------------------- SETTINGS ---------------------------------
 arguments <- commandArgs(trailingOnly = TRUE)
@@ -3280,7 +3281,7 @@ for (profile_page in seq_len(profile_page_count)) {
                     "all-sample peak-picking profiles"),
       subtitle = paste0(
         "Page ", profile_page, " of ", profile_page_count,
-        " — red line: profile-height gate (SNR 4) — ",
+        " | red line: profile-height gate (SNR 4) | ",
         "y-axis: log1p display scaling"
       ),
       x = "Retention time (minutes)",
@@ -3623,10 +3624,10 @@ write.csv(
 # 7. Rare-fragment reconciliation audit. The shaded lower-left region is only
 # the first two gates; accepted rescues must also satisfy margin, bootstrap, and
 # one-peak-per-sample requirements recorded in the CSV audit.
-reconciliation_plot <- fragment_reconciliation[
-  is.finite(fragment_reconciliation$rt_difference_minutes) &
-    is.finite(fragment_reconciliation$spectral_distance), , drop = FALSE
-]
+reconciliation_pdf <- file.path(
+  OUTPUT_DIR, "rare_fragment_reconciliation_diagnostics.pdf"
+)
+reconciliation_plot <- rare_fragment_plot_rows(fragment_reconciliation)
 if (nrow(reconciliation_plot)) {
   reconciliation_plot$display_decision <- ifelse(
     reconciliation_plot$reconciliation_decision ==
@@ -3713,9 +3714,12 @@ if (nrow(reconciliation_plot)) {
         title.position = "top", title.hjust = 0.5
       )
     ) + alignment_theme
-  ggsave(file.path(OUTPUT_DIR,
-                   "rare_fragment_reconciliation_diagnostics.pdf"),
-         figure, width = 11, height = 9)
+  ggsave(reconciliation_pdf, figure, width = 11, height = 9)
+} else {
+  write_empty_raw_dad_diagnostic(
+    reconciliation_pdf, ALIGNMENT_FIGURE_TITLE_PREFIX,
+    reconciliation_rows = nrow(fragment_reconciliation)
+  )
 }
 
 # 8. Iterative rescue convergence. The final gray, zero-height round is an

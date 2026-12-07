@@ -17,6 +17,7 @@ if (!requireNamespace("ggplot2", quietly = TRUE)) {
 }
 library(ggplot2)
 source("00_library_inputs.R")
+source("00_diagnostic_figures.R")
 
 arguments <- commandArgs(trailingOnly = TRUE)
 SOURCE_DATASET_NAME <- if (length(arguments)) arguments[1] else "Rhododendron"
@@ -748,7 +749,12 @@ write.csv(
 # review instead of making the main figure look empty.
 draw_sample_by_peak_matrix <- function(feature_ids, filename, title,
                                        subtitle, features_per_page = 24L) {
-  if (!length(feature_ids)) return(invisible(NULL))
+  output_path <- file.path(FINAL_DIR, filename)
+  if (!length(feature_ids)) {
+    return(invisible(write_empty_raw_dad_diagnostic(
+      output_path, FIGURE_TITLE_PREFIX
+    )))
+  }
   plot_data <- merge(
     expand.grid(
       sample_id = complete_matrix$sample_id,
@@ -785,7 +791,6 @@ draw_sample_by_peak_matrix <- function(feature_ids, filename, title,
     ifelse(plot_data$integrated_dad_area > 0, "Aligned peak", "Not detected")
   )
   page_count <- ceiling(length(feature_ids) / features_per_page)
-  output_path <- file.path(FINAL_DIR, filename)
   grDevices::pdf(
     output_path, width = 14,
     height = max(10, min(18, 3 + 0.13 * length(complete_matrix$sample_id))),
@@ -886,10 +891,49 @@ draw_sample_by_peak_matrix(
 
 # A concise handoff index makes the interpretation order explicit and is also
 # machine-readable for automated reports.
+# Count each annotation tier and hybrid label type separately. Strict here
+# refers only to alignment eligibility, not library support.
+summarize_label_support <- function(scope, rows) {
+  decision <- rows$practical_spectral_decision
+  hybrid <- rows$hybrid_label_type
+  data.frame(
+    feature_set = scope,
+    aligned_features = nrow(rows),
+    strong_analogue = sum(decision == "Strong analogue support"),
+    moderate_analogue = sum(decision == "Moderate analogue support"),
+    ambiguous_analogue = sum(decision == "Ambiguous"),
+    outside_library_coverage = sum(decision == "Outside library coverage"),
+    hybrid_named_class_or_chromophore = sum(!hybrid %in% c(
+      "Ambiguous", "Outside library coverage"
+    )),
+    hybrid_unresolved_within_coverage = sum(hybrid == "Ambiguous")
+  )
+}
+label_summary <- rbind(
+  summarize_label_support("Complete", annotated_features),
+  summarize_label_support(
+    "Strict primary",
+    annotated_features[annotated_features$include_in_strict_primary_matrix,
+                       , drop = FALSE]
+  )
+)
+write.csv(
+  label_summary, file.path(FINAL_DIR, "annotation_support_summary.csv"),
+  row.names = FALSE
+)
+message(
+  "Library annotation (complete feature set): ",
+  label_summary$strong_analogue[1] + label_summary$moderate_analogue[1],
+  " strong/moderate analogues; ", label_summary$ambiguous_analogue[1],
+  " ambiguous analogues; ", label_summary$outside_library_coverage[1],
+  " outside coverage; ", label_summary$hybrid_named_class_or_chromophore[1],
+  "/", label_summary$aligned_features[1], " with a named hybrid label."
+)
 final_index <- data.frame(
-  interpretation_order = 1:12,
+  interpretation_order = 1:13,
   file = c(
     "sample_by_peak_detection_matrix_strict.pdf",
+    "annotation_support_summary.csv",
     "annotated_peak_table_with_sample_absorbance_strict.csv",
     "sample_by_peak_absorbance_strict.csv",
     "sample_by_peak_assignment_uncertainty_flag_strict.csv",
@@ -904,6 +948,7 @@ final_index <- data.frame(
   ),
   purpose = c(
     "Check which analysis-ready peaks occur in each sample, in RT order.",
+    "Separate aligned feature counts, analogue confidence, and named hybrid labels.",
     "Interpret every strict peak and inspect each sample's DAD area.",
     "Use the NA-free confidently assigned abundances for primary analyses.",
     "Identify cells where detected signal had multiple plausible features.",

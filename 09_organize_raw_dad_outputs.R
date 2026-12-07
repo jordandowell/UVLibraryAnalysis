@@ -148,7 +148,10 @@ annotation_category <- function(filename) {
 }
 
 final_category <- function(filename) {
-  if (grepl("READ_FIRST", filename)) return("00_READ_FIRST")
+  if (grepl("READ_FIRST", filename) ||
+      identical(filename, "annotation_support_summary.csv")) {
+    return("00_READ_FIRST")
+  }
   if (grepl("upper_bound", filename)) return("03_Sensitivity_and_Review")
   if (grepl("_strict[.]csv$", filename)) return("01_Primary_Tables")
   if (grepl("matrix_strict[.]pdf$|genus_.*pseudochromatogram[.]pdf$", filename)) {

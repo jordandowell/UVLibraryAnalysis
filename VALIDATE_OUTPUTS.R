@@ -13,11 +13,14 @@
 ## It also confirms that every CSV can be opened, every PDF is nonempty, and
 ## each workflow includes parallel class, chromophore, and class-first hybrid
 ## pseudochromatograms.
+## This is read-only by default. The runner's --finalize-only mode explicitly
+## allows restoration of known empty diagnostic pages from saved audit tables.
 ## Visual PDF and workbook review remains a separate release step because file
 ## structure alone cannot detect overlapping labels or clipped plot elements.
 ## ========================================================================== ##
 
 source("00_library_inputs.R")
+source("00_diagnostic_figures.R")
 library_bundle <- load_library_inputs()
 
 assert_true <- function(condition, message) {
@@ -48,6 +51,30 @@ resolve_output_paths <- function(paths) {
     )
     if (length(candidates) == 1L) candidates else path
   }, character(1))
+}
+
+validate_required_figures <- function(paths, context) {
+  resolved <- resolve_output_paths(paths)
+  sizes <- file.info(resolved)$size
+  missing <- is.na(sizes)
+  too_small <- !missing & sizes <= 1000
+  failed <- c(
+    if (any(missing)) paste0("Missing: ", unname(resolved[missing])),
+    if (any(too_small)) {
+      paste0("Empty or implausibly small: ", unname(resolved[too_small]))
+    }
+  )
+  if (length(failed)) {
+    stop(context, ":\n  ", paste(failed, collapse = "\n  "), call. = FALSE)
+  }
+}
+
+# Only a genuinely absent figure is recoverable. A locked, undersized, or
+# non-unique existing output must still be investigated, not hidden by a page
+# written at the stage root.
+is_absent_diagnostic <- function(path) {
+  !file.exists(path) && !dir.exists(path) &&
+    !basename(path) %in% basename(list.files(dirname(path), recursive = TRUE))
 }
 
 same_numeric_matrix <- function(left, right, tolerance = 1e-10) {
@@ -531,7 +558,8 @@ validate_landscape_only_dataset <- function(source_dataset) {
 # Validate the raw Agilent route independently from the older landscape routes.
 # The raw workflow creates its own peak list and quantitative matrix, then sends
 # only representative spectral shapes to the library-only annotation stage.
-validate_raw_dad_dataset <- function(source_dataset, alignment_policy) {
+validate_raw_dad_dataset <- function(source_dataset, alignment_policy,
+                                     recover_empty_diagnostics = FALSE) {
   policy_folder_label <- c(
     retained_uniqueness = "RetainedUniqueness",
     expanded_rescue = "ExpandedRescue"
@@ -1289,11 +1317,6 @@ validate_raw_dad_dataset <- function(source_dataset, alignment_policy) {
     "neighboring_feature_reconciliation_diagnostics.pdf",
     "all_aligned_feature_representative_spectra_with_uncertainty.pdf"
   ))
-  required_figures <- resolve_output_paths(required_figures)
-  assert_true(all(file.exists(required_figures)) &&
-                all(file.info(required_figures)$size > 1000),
-              paste(source_dataset,
-                    "raw DAD route is missing a required diagnostic figure."))
   raw_scaling_audit <- read_output_csv(file.path(
     alignment_folder, "genus_pseudochromatogram_scaling_audit.csv"
   ))
@@ -1397,13 +1420,50 @@ validate_raw_dad_dataset <- function(source_dataset, alignment_policy) {
     "genus_chromophore_pseudochromatogram.pdf",
     "genus_hybrid_pseudochromatogram.pdf"
   ))
-  final_figures <- resolve_output_paths(final_figures)
-  assert_true(
-    all(file.exists(final_figures)) && all(file.info(final_figures)$size > 1000),
-    paste(source_dataset, "final collaborator figure package is incomplete.")
+
+  # Some pre-fix runs finished computing all results but did not draw figures
+  # whose inputs were empty. Validate the saved tables and all other required
+  # figures before restoring those pages; never mask a missing nonempty plot.
+  recovery_paths <- character()
+  if (recover_empty_diagnostics) {
+    candidates <- c(
+      if (!nrow(rare_fragment_plot_rows(reconciliation))) {
+        file.path(alignment_folder, "rare_fragment_reconciliation_diagnostics.pdf")
+      },
+      if (!length(expected_strict_features)) {
+        file.path(final_folder, "sample_by_peak_detection_matrix_strict.pdf")
+      },
+      if (!length(setdiff(feature_ids, expected_strict_features))) {
+        file.path(final_folder, "sample_by_peak_detection_matrix_review_features.pdf")
+      }
+    )
+    recovery_paths <- candidates[vapply(candidates, is_absent_diagnostic, logical(1))]
+  }
+  validate_required_figures(
+    setdiff(required_figures, recovery_paths),
+    paste(source_dataset, "required alignment figures")
+  )
+  validate_required_figures(
+    setdiff(final_figures, recovery_paths),
+    paste(source_dataset, "required final collaborator figures")
   )
   validate_wavelength_alignment(alignment_folder, source_dataset)
   alignment_counts <- validate_readable_outputs(alignment_folder)
+
+  if (length(recovery_paths)) {
+    title_prefix <- paste(
+      source_dataset, "-", policy_manifest$alignment_policy_display_name
+    )
+    for (path in recovery_paths) {
+      write_empty_raw_dad_diagnostic(path, title_prefix, nrow(reconciliation))
+      message("Restored diagnostic with no data to plot: ", path)
+    }
+    validate_required_figures(
+      recovery_paths, paste(source_dataset, "recovered diagnostics")
+    )
+    alignment_counts[["pdf_files"]] <- alignment_counts[["pdf_files"]] +
+      length(intersect(required_figures, recovery_paths))
+  }
 
   summary_row$dataset <- paste0(source_dataset, " [", alignment_policy, "]")
   summary_row$analysis_mode <- paste0(
@@ -1421,6 +1481,12 @@ validate_raw_dad_dataset <- function(source_dataset, alignment_policy) {
 }
 
 arguments <- commandArgs(trailingOnly = TRUE)
+recovery_arguments <- arguments == "--recover-empty-diagnostics"
+recover_empty_diagnostics <- any(recovery_arguments)
+arguments <- arguments[!recovery_arguments]
+if (recover_empty_diagnostics && !length(arguments)) {
+  stop("Name the existing policy-qualified dataset to recover.")
+}
 if (length(arguments)) {
   raw_pattern <- "_RawDAD_(RetainedUniqueness|ExpandedRescue)$"
   raw_arguments <- arguments[grepl(raw_pattern, arguments)]
@@ -1472,7 +1538,10 @@ if (length(arguments)) {
 assert_true(length(raw_sources) > 0L,
             "No completed policy-qualified raw-DAD datasets were available.")
 
-raw_dad_summary <- Map(validate_raw_dad_dataset, raw_sources, raw_policies)
+raw_dad_summary <- Map(
+  validate_raw_dad_dataset, raw_sources, raw_policies,
+  MoreArgs = list(recover_empty_diagnostics = recover_empty_diagnostics)
+)
 validation_summary <- do.call(rbind, raw_dad_summary)
 
 cat("Collaborator-handoff validation passed.\n")

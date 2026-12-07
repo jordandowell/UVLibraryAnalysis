@@ -14,6 +14,9 @@
 ##   --rebuild-library  Re-extract the active library from raw standard `.D`
 ##                      files before the sample analysis. Ordinary users do
 ##                      not need the private/raw standard acquisitions.
+##   --finalize-only   Validate and organize existing results. Restore missing
+##                     diagnostic pages only when saved tables prove the
+##                     corresponding diagnostic has no data. No reprocessing.
 ##
 ## This route does not read <Genus>_MaxAbsorbances.csv. It:
 ##   1. detects peaks independently in every raw DAD cube;
@@ -35,12 +38,21 @@
 
 runner <- file.path(R.home("bin"), "Rscript")
 arguments <- commandArgs(trailingOnly = TRUE)
+finalize_only_arguments <- tolower(arguments) == "--finalize-only"
+if (sum(finalize_only_arguments) > 1L) {
+  stop("Supply --finalize-only at most once.")
+}
+finalize_only <- any(finalize_only_arguments)
+arguments <- arguments[!finalize_only_arguments]
 rebuild_library_arguments <- tolower(arguments) == "--rebuild-library"
 if (sum(rebuild_library_arguments) > 1L) {
   stop("Supply --rebuild-library at most once.")
 }
 rebuild_library <- any(rebuild_library_arguments)
 arguments <- arguments[!rebuild_library_arguments]
+if (finalize_only && rebuild_library) {
+  stop("--finalize-only cannot be combined with --rebuild-library.")
+}
 
 # The repository ships a validated, compact active spectral library so ordinary
 # users do not need hundreds of megabytes of raw authenticated-standard files.
@@ -108,6 +120,9 @@ policy_display_name <- c(
 datasets <- arguments[!grepl(
   "^--alignment-policy=", arguments, ignore.case = TRUE
 )]
+if (finalize_only && !length(datasets)) {
+  stop("Supply the dataset name from the existing output folder with --finalize-only.")
+}
 if (!length(datasets)) datasets <- "Rhododendron"
 run_stage <- function(script, arguments = character(),
                       environment = character(), label) {
@@ -125,6 +140,33 @@ run_stage <- function(script, arguments = character(),
   message(label)
   status <- system2(runner, c(script, arguments))
   if (!identical(status, 0L)) stop(label, " failed.")
+}
+
+# Normal and recovery runs share the same validation and organization steps.
+# The recovery flag applies only to the first validation, so the organized
+# handoff must pass again without creating or skipping anything.
+finish_handoff <- function(source_dataset, annotation_dataset, output_root,
+                           environment, recover_empty_diagnostics = FALSE) {
+  check_arguments <- c(
+    annotation_dataset,
+    if (recover_empty_diagnostics) "--recover-empty-diagnostics"
+  )
+  run_stage(
+    "VALIDATE_OUTPUTS.R", check_arguments, environment,
+    paste0(
+      "Validating policy-matched alignment and annotation outputs: ",
+      source_dataset, " [", policy_display_name, "]"
+    )
+  )
+  run_stage(
+    "09_organize_raw_dad_outputs.R", output_root, environment,
+    paste0("Organizing collaborator outputs: ", source_dataset)
+  )
+  run_stage(
+    "VALIDATE_OUTPUTS.R", annotation_dataset, environment,
+    paste0("Validating organized outputs: ", source_dataset,
+           " [", policy_display_name, "]")
+  )
 }
 
 # R and Windows may refuse to replace a file that is open in Excel, a PDF
@@ -174,6 +216,36 @@ for (source_dataset in datasets) {
   annotation_dir <- file.path(output_root, "02_Library_Annotation")
   final_dir <- file.path(output_root, "03_Final_Results")
   library_qc_dir <- file.path(output_root, "00_Library_QC")
+
+  alignment_environment <- c(
+    UV_DATASET_NAME = source_dataset,
+    UV_AGILENT_DIR = normalizePath(raw_dir),
+    UV_RAW_ALIGNMENT_OUTPUT_DIR = alignment_dir,
+    UV_RAW_ALIGNMENT_POLICY = alignment_policy,
+    UV_RAW_ALIGNMENT_POLICY_DISPLAY_NAME = policy_display_name,
+    UV_RAW_ANNOTATION_DATASET = annotation_dataset,
+    UV_RAW_ANNOTATION_OUTPUT_DIR = annotation_dir,
+    UV_RAW_FINAL_OUTPUT_DIR = final_dir
+  )
+  handoff_environment <- c(
+    alignment_environment,
+    UV_OUTPUT_DIR = annotation_dir,
+    UV_SPECTRAL_LIBRARY_FILE = normalizePath(
+      "library/Absorbance_StandardLibrary_RawDAD.csv"
+    )
+  )
+
+  # Recover before copying any library files or cleaning existing output.
+  # Do not call alignment, annotation, or redraw nonempty figures here.
+  if (finalize_only) {
+    finish_handoff(
+      source_dataset, annotation_dataset, output_root, handoff_environment,
+      recover_empty_diagnostics = TRUE
+    )
+    message("Existing results validated and organized without reprocessing.")
+    message("Start here: ", file.path(output_root, "00_START_HERE.csv"))
+    next
+  }
 
   # Snapshot the exact active library evidence used by this genus run. The
   # central library folder remains authoritative, while this policy-specific
@@ -236,16 +308,6 @@ for (source_dataset in datasets) {
     paste0(source_slug, "_rawdad_aligned_reference_spectra.csv")
   )
 
-  alignment_environment <- c(
-    UV_DATASET_NAME = source_dataset,
-    UV_AGILENT_DIR = normalizePath(raw_dir),
-    UV_RAW_ALIGNMENT_OUTPUT_DIR = alignment_dir,
-    UV_RAW_ALIGNMENT_POLICY = alignment_policy,
-    UV_RAW_ALIGNMENT_POLICY_DISPLAY_NAME = policy_display_name,
-    UV_RAW_ANNOTATION_DATASET = annotation_dataset,
-    UV_RAW_ANNOTATION_OUTPUT_DIR = annotation_dir,
-    UV_RAW_FINAL_OUTPUT_DIR = final_dir
-  )
   run_stage(
     "01_raw_agilent_dad_alignment.R", source_dataset,
     alignment_environment,
@@ -278,14 +340,11 @@ for (source_dataset in datasets) {
     )
   }
 
+  annotation_environment <- handoff_environment
+  annotation_environment["UV_DATASET_NAME"] <- annotation_dataset
   annotation_environment <- c(
-    alignment_environment,
-    UV_DATASET_NAME = annotation_dataset,
+    annotation_environment,
     UV_DATASET_FILE = normalizePath(reference_file),
-    UV_OUTPUT_DIR = annotation_dir,
-    UV_SPECTRAL_LIBRARY_FILE = normalizePath(
-      "library/Absorbance_StandardLibrary_RawDAD.csv"
-    ),
     UV_ANALYSIS_INPUT_MODE = "raw_agilent_dad_joint_alignment"
   )
   run_stage(
@@ -319,29 +378,8 @@ for (source_dataset in datasets) {
     annotation_environment,
     paste0("Drawing annotated genus pseudochromatograms: ", source_dataset)
   )
-  run_stage(
-    "VALIDATE_OUTPUTS.R", annotation_dataset,
-    annotation_environment,
-    label = paste0(
-      "Validating policy-matched alignment and annotation outputs: ",
-      source_dataset, " [", policy_display_name, "]"
-    )
-  )
-  run_stage(
-    "09_organize_raw_dad_outputs.R", output_root,
-    alignment_environment,
-    paste0("Organizing collaborator outputs: ", source_dataset)
-  )
-  # Validate a second time after organization. The validator resolves exact
-  # basenames recursively, so this confirms that nesting did not break any
-  # scientific handoff or move a file into the wrong policy folder.
-  run_stage(
-    "VALIDATE_OUTPUTS.R", annotation_dataset,
-    alignment_environment,
-    label = paste0(
-      "Validating organized outputs: ", source_dataset,
-      " [", policy_display_name, "]"
-    )
+  finish_handoff(
+    source_dataset, annotation_dataset, output_root, handoff_environment
   )
 
   message(
